@@ -1,10 +1,8 @@
 import re
-import tkinter as tk
-from tkinter import ttk, messagebox
+import streamlit as st
 
 
 # ================= DATABASE FASA & TITIK LELEH/DIDIH (°C) =================
-# Format: "Rumus": (fasa_default_25C, titik_leleh_C, titik_didih_C)
 DATA_ZAT = {
     # Gas umum
     "H2": ("g", -259.2, -252.9),
@@ -71,34 +69,26 @@ def tentukan_fasa_otomatis(
     suhu_c: float | None = None,
     auto_suhu: bool = True,
 ) -> tuple[str, str]:
-    """
-    Menentukan fasa zat secara otomatis berdasarkan:
-    1. Muatan ion (+ / -) -> aq
-    2. Suhu (°C) jika auto_suhu aktif dan zat punya titik leleh/didih di DATA_ZAT
-    3. Fasa standar zat di DATA_ZAT
-    4. Fasa yang ditulis pada persamaan reaksi (jika ada)
-    5. Default gas (g)
-    """
     bersih = zat.strip()
 
     if "+" in bersih or "-" in bersih:
-        return "aq", f"ion ({bersih}) -> aq"
+        return "aq", f"ion ({bersih}) → aq"
 
     if bersih in DATA_ZAT:
         fasa_dasar, t_leleh, t_didih = DATA_ZAT[bersih]
         if auto_suhu and suhu_c is not None:
             if t_leleh is not None and suhu_c < t_leleh:
-                return "s", f"suhu {suhu_c:g}°C < titik leleh {t_leleh:g}°C -> s"
+                return "s", f"suhu {suhu_c:g}°C < titik leleh {t_leleh:g}°C → s"
             if t_didih is not None and suhu_c >= t_didih:
-                return "g", f"suhu {suhu_c:g}°C >= titik didih {t_didih:g}°C -> g"
+                return "g", f"suhu {suhu_c:g}°C ≥ titik didih {t_didih:g}°C → g"
             if t_leleh is not None and t_didih is not None and t_leleh <= suhu_c < t_didih:
-                return "l", f"suhu {suhu_c:g}°C di antara {t_leleh:g}°C dan {t_didih:g}°C -> l"
-        return fasa_dasar, f"standar {bersih} -> {fasa_dasar}"
+                return "l", f"suhu {suhu_c:g}°C di antara {t_leleh:g}°C dan {t_didih:g}°C → l"
+        return fasa_dasar, f"standar {bersih} → {fasa_dasar}"
 
     if fasa_tertulis in ("g", "aq", "s", "l"):
         return fasa_tertulis, f"tertulis di persamaan ({fasa_tertulis})"
 
-    return "g", "default gas -> g"
+    return "g", "default gas → g"
 
 
 def parse_sisi_reaksi(
@@ -114,7 +104,7 @@ def parse_sisi_reaksi(
         cocok = pola.match(item)
         if not cocok:
             raise ValueError(
-                f"Format '{item}' salah.\nGunakan format seperti: N2 + 3H2 = 2NH3 atau CaCO3 = CaO + CO2"
+                f"Format '{item}' salah. Contoh benar: N2 + 3H2 = 2NH3 atau CaCO3(s) = CaO(s) + CO2(g)"
             )
         koef_str, zat, fasa_tulis = cocok.groups()
         koef = int(koef_str) if koef_str else 1
@@ -128,594 +118,400 @@ def parse_sisi_reaksi(
                 "fasa_tulis": fasa_tulis,
                 "fasa": fasa_final,
                 "alasan": alasan,
-                "manual_override": False,
             }
         )
     return komponen
 
 
-class SimulatorKesetimbanganApp:
-    def __init__(self, root: tk.Tk):
-        self.root = root
-        self.root.title("Simulator Kesetimbangan Kimia (Auto-Fasa, Le Chatelier, Kc & Kp)")
-        self.root.geometry("840x780")
-        self.root.configure(padx=14, pady=12)
+st.set_page_config(
+    page_title="Simulator Kesetimbangan Kimia",
+    page_icon="⚗️",
+    layout="wide",
+)
 
-        self.reaktan = []
-        self.produk = []
-        self.entry_mol = {}
-        self.entry_atm = {}
-        self.baris_widgets = {}
-        self._after_id = None
-        self._syncing_fasa = False
+st.title("⚗️ Simulator Kesetimbangan Kimia")
+st.caption("Auto-Fasa Zat, Perhitungan Kc & Kp, serta Simulasi Prinsip Le Chatelier")
 
-        self._bangun_tampilan()
-        self.muat_reaksi(diam=True, paksa_otomatis=True)
+st.subheader("1. Persamaan Reaksi, Entalpi & Suhu")
+col_r1, col_r2, col_r3, col_r4 = st.columns([3.2, 1.2, 1.2, 1.4])
 
-    def _baca_suhu_aman(self) -> float | None:
-        try:
-            return float(self.var_suhu.get())
-        except ValueError:
-            return None
+with col_r1:
+    persamaan_input = st.text_input(
+        "Persamaan Reaksi",
+        value="N2 + 3H2 = 2NH3",
+        help="Bisa tanpa fasa (otomatis terdeteksi) atau pakai (g)/(aq)/(s)/(l)",
+    )
+with col_r2:
+    delta_h = st.number_input("ΔH (kJ)", value=-92.0, step=1.0)
+with col_r3:
+    suhu_c = st.number_input("Suhu (°C)", value=25.0, step=5.0)
+with col_r4:
+    st.write("")
+    st.write("")
+    auto_suhu = st.checkbox("Fasa ikut suhu", value=True)
 
-    def _bangun_tampilan(self):
-        frame_reaksi = ttk.LabelFrame(
-            self.root, text="1. Persamaan Reaksi, Entalpi & Suhu (Auto-Fasa)", padding=10
+st.info(
+    "💡 **Auto-Fasa Aktif:** Fasa zat otomatis berubah saat rumus/persamaan atau suhu (°C) diubah "
+    "(contoh `H2O`: `< 0°C` jadi `(s)`, `0–99°C` jadi `(l)`, `≥ 100°C` jadi `(g)`)."
+)
+
+if "=" not in persamaan_input:
+    st.error("Persamaan reaksi harus dipisahkan dengan tanda '=' (contoh: N2 + 3H2 = 2NH3).")
+    st.stop()
+
+try:
+    kiri, kanan = persamaan_input.split("=", 1)
+    reaktan = parse_sisi_reaksi(kiri, suhu_c=suhu_c, auto_suhu=auto_suhu)
+    produk = parse_sisi_reaksi(kanan, suhu_c=suhu_c, auto_suhu=auto_suhu)
+except ValueError as err:
+    st.error(str(err))
+    st.stop()
+
+kunci_konfig = (persamaan_input.strip(), suhu_c, auto_suhu)
+if st.session_state.get("kunci_konfig") != kunci_konfig:
+    st.session_state["kunci_konfig"] = kunci_konfig
+    for key in list(st.session_state.keys()):
+        if key.startswith("fasa_"):
+            del st.session_state[key]
+
+st.divider()
+
+st.subheader("2. Data Keadaan Setimbang & Fasa Otomatis (Kc & Kp)")
+
+col_v1, col_v2 = st.columns([1.5, 3.5])
+with col_v1:
+    volume = st.number_input("Volume Wadah (Liter) untuk Kc", min_value=0.01, value=2.0, step=0.5)
+with col_v2:
+    st.write("")
+    st.write("")
+    if st.button("🔄 Sinkronkan Ulang Semua Fasa Otomatis"):
+        for key in list(st.session_state.keys()):
+            if key.startswith("fasa_"):
+                del st.session_state[key]
+        st.rerun()
+
+semua_zat = [("R", i, r) for i, r in enumerate(reaktan)] + [
+    ("P", i, p) for i, p in enumerate(produk)
+]
+
+opsi_fasa = ["g", "aq", "s", "l"]
+data_mol = {}
+data_atm = {}
+
+h1, h2, h3, h4, h5 = st.columns([2.0, 1.1, 1.6, 1.6, 2.7])
+h1.markdown("**Zat**")
+h2.markdown("**Fasa**")
+h3.markdown("**Jumlah Mol (mol)**")
+h4.markdown("**Tekanan (atm)**")
+h5.markdown("**Keterangan Auto-Fasa**")
+
+for sisi, idx, item in semua_zat:
+    key_unik = f"{sisi}_{idx}_{item['zat']}"
+    fasa_key = f"fasa_{key_unik}"
+    if fasa_key not in st.session_state:
+        st.session_state[fasa_key] = item["fasa"]
+
+    c1, c2, c3, c4, c5 = st.columns([2.0, 1.1, 1.6, 1.6, 2.7])
+    koef_str = str(item["koef"]) if item["koef"] > 1 else ""
+    label_sisi = "Reaktan" if sisi == "R" else "Produk"
+
+    with c1:
+        st.write(f"**{koef_str}{item['zat']}** ({label_sisi})")
+    with c2:
+        fasa_aktif = st.selectbox(
+            f"Fasa {key_unik}",
+            options=opsi_fasa,
+            key=fasa_key,
+            label_visibility="collapsed",
         )
-        frame_reaksi.pack(fill="x", pady=(0, 8))
-
-        ttk.Label(frame_reaksi, text="Persamaan:").grid(row=0, column=0, sticky="w")
-        self.var_reaksi = tk.StringVar(value="N2 + 3H2 = 2NH3")
-        entry_reaksi = ttk.Entry(frame_reaksi, textvariable=self.var_reaksi, width=34)
-        entry_reaksi.grid(row=0, column=1, padx=6, sticky="w")
-        entry_reaksi.bind("<Return>", lambda e: self.muat_reaksi(paksa_otomatis=True))
-        entry_reaksi.bind("<KeyRelease>", self._jadwal_auto_muat)
-
-        ttk.Label(frame_reaksi, text="ΔH (kJ):").grid(row=0, column=2, sticky="w")
-        self.var_dh = tk.StringVar(value="-92")
-        ttk.Entry(frame_reaksi, textvariable=self.var_dh, width=8).grid(
-            row=0, column=3, padx=4, sticky="w"
-        )
-
-        ttk.Label(frame_reaksi, text="Suhu (°C):").grid(row=0, column=4, sticky="w")
-        self.var_suhu = tk.StringVar(value="25")
-        entry_suhu = ttk.Entry(frame_reaksi, textvariable=self.var_suhu, width=8)
-        entry_suhu.grid(row=0, column=5, padx=4, sticky="w")
-        entry_suhu.bind("<KeyRelease>", self._jadwal_auto_suhu)
-
-        self.var_auto_suhu = tk.BooleanVar(value=True)
-        ttk.Checkbutton(
-            frame_reaksi,
-            text="Fasa ikut suhu",
-            variable=self.var_auto_suhu,
-            command=self._perbarui_fasa_otomatis_semua,
-        ).grid(row=0, column=6, padx=4)
-
-        ttk.Button(
-            frame_reaksi,
-            text="Terapkan & Auto-Fasa",
-            command=lambda: self.muat_reaksi(paksa_otomatis=True),
-        ).grid(row=0, column=7, padx=4)
-
-        self.label_info_fasa = ttk.Label(
-            frame_reaksi,
-            text="Fasa otomatis berubah saat rumus/persamaan atau suhu (°C) diubah (misal H2O: <0°C jadi s, 0–99°C jadi l, >=100°C jadi g).",
-            foreground="#444444",
-        )
-        self.label_info_fasa.grid(row=1, column=0, columnspan=8, sticky="w", pady=(6, 0))
-
-        frame_data = ttk.LabelFrame(
-            self.root, text="2. Data Keadaan Setimbang & Fasa Otomatis (Kc & Kp)", padding=10
-        )
-        frame_data.pack(fill="x", pady=(0, 8))
-
-        baris_vol = ttk.Frame(frame_data)
-        baris_vol.pack(fill="x", pady=(0, 6))
-        ttk.Label(baris_vol, text="Volume Wadah (Liter) untuk Kc:").pack(side="left")
-        self.var_volume = tk.StringVar(value="2.0")
-        ttk.Entry(baris_vol, textvariable=self.var_volume, width=10).pack(side="left", padx=8)
-
-        ttk.Button(
-            baris_vol,
-            text="Sinkronkan Ulang Fasa Otomatis",
-            command=self._perbarui_fasa_otomatis_semua,
-        ).pack(side="left", padx=6)
-
-        self.frame_input_zat = ttk.Frame(frame_data)
-        self.frame_input_zat.pack(fill="x", pady=4)
-
-        baris_tombol_k = ttk.Frame(frame_data)
-        baris_tombol_k.pack(fill="x", pady=(8, 0))
-        ttk.Button(
-            baris_tombol_k, text="Hitung Kc (dari Mol & Volume)", command=self.hitung_kc
-        ).pack(side="left", padx=(0, 8))
-        ttk.Button(
-            baris_tombol_k, text="Hitung Kp (dari Tekanan atm)", command=self.hitung_kp
-        ).pack(side="left")
-
-        frame_le = ttk.LabelFrame(
-            self.root, text="3. Simulasi Gangguan (Prinsip Le Chatelier)", padding=10
-        )
-        frame_le.pack(fill="x", pady=(0, 8))
-
-        ttk.Label(frame_le, text="Pilih Gangguan:").grid(row=0, column=0, sticky="w")
-        self.var_gangguan = tk.StringVar()
-        self.combo_gangguan = ttk.Combobox(
-            frame_le,
-            textvariable=self.var_gangguan,
-            state="readonly",
-            width=34,
-            values=[
-                "Tambah mol / konsentrasi zat",
-                "Kurangi mol / konsentrasi zat",
-                "Naikkan tekanan (perkecil volume)",
-                "Turunkan tekanan (perbesar volume)",
-                "Naikkan suhu",
-                "Turunkan suhu",
-            ],
-        )
-        self.combo_gangguan.current(0)
-        self.combo_gangguan.grid(row=0, column=1, padx=6, sticky="w")
-        self.combo_gangguan.bind("<<ComboboxSelected>>", self._atur_status_zat)
-
-        ttk.Label(frame_le, text="Zat Target:").grid(row=0, column=2, sticky="w")
-        self.var_zat_target = tk.StringVar()
-        self.combo_zat = ttk.Combobox(
-            frame_le, textvariable=self.var_zat_target, state="readonly", width=22
-        )
-        self.combo_zat.grid(row=0, column=3, padx=6, sticky="w")
-
-        ttk.Button(
-            frame_le, text="Simulasikan Pergeseran", command=self.simulasi_le_chatelier
-        ).grid(row=0, column=4, padx=6)
-
-        frame_hasil = ttk.LabelFrame(self.root, text="4. Hasil Perhitungan & Penjelasan", padding=10)
-        frame_hasil.pack(fill="both", expand=True)
-
-        self.teks_output = tk.Text(
-            frame_hasil, height=13, wrap="word", font=("Consolas", 10), bg="#F8F9FA", padx=10, pady=10
-        )
-        self.teks_output.pack(fill="both", expand=True)
-
-    def _jadwal_auto_muat(self, event=None):
-        if self._after_id:
-            self.root.after_cancel(self._after_id)
-        self._after_id = self.root.after(350, lambda: self.muat_reaksi(diam=True, paksa_otomatis=True))
-
-    def _jadwal_auto_suhu(self, event=None):
-        if self._after_id:
-            self.root.after_cancel(self._after_id)
-        self._after_id = self.root.after(300, self._perbarui_fasa_otomatis_semua)
-
-    def tampilkan_pesan(self, judul: str, isi: str):
-        self.teks_output.delete("1.0", tk.END)
-        self.teks_output.insert(tk.END, f"=== {judul} ===\n\n{isi}")
-
-    def _terapkan_fasa_ke_baris(self, key: tuple, item: dict, fasa_baru: str, alasan: str):
-        self._syncing_fasa = True
-        try:
-            item["fasa"] = fasa_baru
-            item["alasan"] = alasan
-
-            w = self.baris_widgets[key]
-            w["var_fasa"].set(fasa_baru)
-            w["lbl_alasan"].configure(text=alasan)
-
-            e_mol = w["e_mol"]
-            e_atm = w["e_atm"]
-
-            e_mol.configure(state="normal")
-            e_mol.delete(0, tk.END)
-            if fasa_baru in ["g", "aq"]:
-                e_mol.insert(0, "1.0")
-                self.entry_mol[key] = e_mol
-            else:
-                e_mol.insert(0, "Diabaikan (s/l)")
-                e_mol.configure(state="disabled")
-                self.entry_mol.pop(key, None)
-
-            e_atm.configure(state="normal")
-            e_atm.delete(0, tk.END)
-            if fasa_baru == "g":
-                e_atm.insert(0, "1.0")
-                self.entry_atm[key] = e_atm
-            else:
-                e_atm.insert(0, "Khusus gas (g)")
-                e_atm.configure(state="disabled")
-                self.entry_atm.pop(key, None)
-        finally:
-            self._syncing_fasa = False
-
-    def _ubah_fasa_manual(self, key: tuple, item: dict):
-        if self._syncing_fasa:
-            return
-        w = self.baris_widgets[key]
-        fasa_pilihan = w["var_fasa"].get()
-        item["manual_override"] = True
-        self._terapkan_fasa_ke_baris(key, item, fasa_pilihan, f"dipilih manual -> {fasa_pilihan}")
-        self._perbarui_combo_zat()
-
-    def _perbarui_fasa_otomatis_semua(self):
-        suhu = self._baca_suhu_aman()
-        auto_suhu = self.var_auto_suhu.get()
-
-        semua = [("R", i, r) for i, r in enumerate(self.reaktan)] + [
-            ("P", i, p) for i, p in enumerate(self.produk)
-        ]
-        for key_tuple in [(sisi, idx) for sisi, idx, _ in semua]:
-            if key_tuple not in self.baris_widgets:
-                return
-
-        for sisi, idx, item in semua:
-            item["manual_override"] = False
-            fasa_baru, alasan = tentukan_fasa_otomatis(
-                item["zat"], item.get("fasa_tulis"), suhu_c=suhu, auto_suhu=auto_suhu
+        item["fasa"] = fasa_aktif
+    with c3:
+        if fasa_aktif in ["g", "aq"]:
+            data_mol[(sisi, idx)] = st.number_input(
+                f"Mol {key_unik}",
+                min_value=0.0,
+                value=1.0,
+                step=0.1,
+                key=f"mol_{key_unik}",
+                label_visibility="collapsed",
             )
-            self._terapkan_fasa_ke_baris((sisi, idx), item, fasa_baru, alasan)
-
-        self._perbarui_combo_zat()
-
-    def _perbarui_combo_zat(self):
-        semua_item = [("Reaktan", r) for r in self.reaktan] + [("Produk", p) for p in self.produk]
-        daftar_label = [f"{z['zat']} ({z['fasa']}) - {sisi}" for sisi, z in semua_item]
-        self.combo_zat["values"] = daftar_label
-        if daftar_label:
-            self.combo_zat.current(0)
-        self._atur_status_zat()
-
-    def muat_reaksi(self, diam: bool = False, paksa_otomatis: bool = True):
-        try:
-            teks = self.var_reaksi.get().strip()
-            if "=" not in teks:
-                if not diam:
-                    raise ValueError("Persamaan reaksi harus dipisahkan dengan tanda '='.")
-                return
-
-            suhu = self._baca_suhu_aman()
-            auto_suhu = self.var_auto_suhu.get()
-
-            kiri, kanan = teks.split("=", 1)
-            self.reaktan = parse_sisi_reaksi(kiri, suhu_c=suhu, auto_suhu=auto_suhu)
-            self.produk = parse_sisi_reaksi(kanan, suhu_c=suhu, auto_suhu=auto_suhu)
-
-            for widget in self.frame_input_zat.winfo_children():
-                widget.destroy()
-            self.entry_mol.clear()
-            self.entry_atm.clear()
-            self.baris_widgets.clear()
-
-            headers = ["Zat", "Fasa (Auto)", "Jumlah Mol (mol)", "Tekanan (atm)", "Keterangan Auto-Fasa"]
-            for col, h in enumerate(headers):
-                ttk.Label(self.frame_input_zat, text=h, font=("Segoe UI", 9, "bold")).grid(
-                    row=0, column=col, padx=6, pady=2, sticky="w"
-                )
-
-            semua_zat = [("R", i, r) for i, r in enumerate(self.reaktan)] + [
-                ("P", i, p) for i, p in enumerate(self.produk)
-            ]
-
-            for row_idx, (sisi, idx_sisi, item) in enumerate(semua_zat, start=1):
-                key = (sisi, idx_sisi)
-                koef_str = str(item["koef"]) if item["koef"] > 1 else ""
-                ttk.Label(
-                    self.frame_input_zat,
-                    text=f"{koef_str}{item['zat']} ({'Reaktan' if sisi == 'R' else 'Produk'})",
-                ).grid(row=row_idx, column=0, padx=6, pady=3, sticky="w")
-
-                var_fasa = tk.StringVar(value=item["fasa"])
-                combo_fasa = ttk.Combobox(
-                    self.frame_input_zat,
-                    textvariable=var_fasa,
-                    values=["g", "aq", "s", "l"],
-                    state="readonly",
-                    width=5,
-                )
-                combo_fasa.grid(row=row_idx, column=1, padx=6, pady=3)
-
-                e_mol = ttk.Entry(self.frame_input_zat, width=15)
-                e_mol.grid(row=row_idx, column=2, padx=6, pady=3)
-
-                e_atm = ttk.Entry(self.frame_input_zat, width=15)
-                e_atm.grid(row=row_idx, column=3, padx=6, pady=3)
-
-                lbl_alasan = ttk.Label(
-                    self.frame_input_zat, text=item["alasan"], foreground="#555555"
-                )
-                lbl_alasan.grid(row=row_idx, column=4, padx=6, pady=3, sticky="w")
-
-                self.baris_widgets[key] = {
-                    "var_fasa": var_fasa,
-                    "combo_fasa": combo_fasa,
-                    "e_mol": e_mol,
-                    "e_atm": e_atm,
-                    "lbl_alasan": lbl_alasan,
-                }
-
-                self._terapkan_fasa_ke_baris(key, item, item["fasa"], item["alasan"])
-
-                combo_fasa.bind(
-                    "<<ComboboxSelected>>",
-                    lambda e, k=key, it=item: self._ubah_fasa_manual(k, it),
-                )
-
-            self._perbarui_combo_zat()
-
-            if not diam:
-                reaksi_terbaca = (
-                    " + ".join(
-                        f"{r['koef'] if r['koef'] > 1 else ''}{r['zat']}({r['fasa']})"
-                        for r in self.reaktan
-                    )
-                    + " = "
-                    + " + ".join(
-                        f"{p['koef'] if p['koef'] > 1 else ''}{p['zat']}({p['fasa']})"
-                        for p in self.produk
-                    )
-                )
-                self.tampilkan_pesan(
-                    "REAKSI & FASA OTOMATIS DIMUAT",
-                    f"Reaksi aktif : {reaksi_terbaca}\n"
-                    "Fasa setiap zat sudah diperbarui otomatis dan input Mol/atm menyesuaikan.",
-                )
-        except ValueError as e:
-            if not diam:
-                messagebox.showerror("Format Reaksi Salah", str(e))
-
-    def _atur_status_zat(self, event=None):
-        pilihan = self.var_gangguan.get()
-        if "zat" in pilihan:
-            self.combo_zat.configure(state="readonly")
         else:
-            self.combo_zat.configure(state="disabled")
+            st.text_input(
+                f"Mol {key_unik}",
+                value="Diabaikan (s/l)",
+                disabled=True,
+                key=f"mol_dis_{key_unik}",
+                label_visibility="collapsed",
+            )
+    with c4:
+        if fasa_aktif == "g":
+            data_atm[(sisi, idx)] = st.number_input(
+                f"Atm {key_unik}",
+                min_value=0.0,
+                value=1.0,
+                step=0.1,
+                key=f"atm_{key_unik}",
+                label_visibility="collapsed",
+            )
+        else:
+            st.text_input(
+                f"Atm {key_unik}",
+                value="Khusus gas (g)",
+                disabled=True,
+                key=f"atm_dis_{key_unik}",
+                label_visibility="collapsed",
+            )
+    with c5:
+        st.caption(item["alasan"])
 
-    def hitung_kc(self):
-        try:
-            vol = float(self.var_volume.get())
-            if vol <= 0:
-                raise ValueError("Volume wadah harus lebih besar dari 0 Liter.")
+reaksi_terbaca = (
+    " + ".join(
+        f"{r['koef'] if r['koef'] > 1 else ''}{r['zat']}({r['fasa']})" for r in reaktan
+    )
+    + " ⇌ "
+    + " + ".join(
+        f"{p['koef'] if p['koef'] > 1 else ''}{p['zat']}({p['fasa']})" for p in produk
+    )
+)
+st.success(f"**Persamaan Reaksi Aktif:** `{reaksi_terbaca}`")
 
-            pembilang, penyebut = 1.0, 1.0
-            rumus_atas, rumus_bawah = [], []
-            rincian_m = []
+col_k1, col_k2 = st.columns(2)
 
-            for idx, p in enumerate(self.produk):
-                if p["fasa"] in ["g", "aq"]:
-                    mol = float(self.entry_mol[("P", idx)].get())
-                    m = mol / vol
-                    pembilang *= m ** p["koef"]
-                    pangkat = f"^{p['koef']}" if p["koef"] > 1 else ""
-                    rumus_atas.append(f"[{p['zat']}]{pangkat}")
-                    rincian_m.append(f"[{p['zat']}] = {mol} mol / {vol} L = {m:.4f} M")
+with col_k1:
+    if st.button("🧮 Hitung Kc (dari Mol & Volume)", use_container_width=True):
+        pembilang, penyebut = 1.0, 1.0
+        rumus_atas, rumus_bawah, rincian_m = [], [], []
 
-            for idx, r in enumerate(self.reaktan):
-                if r["fasa"] in ["g", "aq"]:
-                    mol = float(self.entry_mol[("R", idx)].get())
-                    m = mol / vol
-                    penyebut *= m ** r["koef"]
-                    pangkat = f"^{r['koef']}" if r["koef"] > 1 else ""
-                    rumus_bawah.append(f"[{r['zat']}]{pangkat}")
-                    rincian_m.append(f"[{r['zat']}] = {mol} mol / {vol} L = {m:.4f} M")
+        for idx, p in enumerate(produk):
+            if p["fasa"] in ["g", "aq"]:
+                mol = data_mol[("P", idx)]
+                m = mol / volume
+                pembilang *= m ** p["koef"]
+                pangkat = f"^{p['koef']}" if p["koef"] > 1 else ""
+                rumus_atas.append(f"[{p['zat']}]{pangkat}")
+                rincian_m.append(f"[{p['zat']}] = {mol} mol / {volume} L = {m:.4f} M")
 
-            if penyebut == 0:
-                raise ZeroDivisionError("Konsentrasi reaktan tidak boleh nol.")
+        for idx, r in enumerate(reaktan):
+            if r["fasa"] in ["g", "aq"]:
+                mol = data_mol[("R", idx)]
+                m = mol / volume
+                penyebut *= m ** r["koef"]
+                pangkat = f"^{r['koef']}" if r["koef"] > 1 else ""
+                rumus_bawah.append(f"[{r['zat']}]{pangkat}")
+                rincian_m.append(f"[{r['zat']}] = {mol} mol / {volume} L = {m:.4f} M")
 
+        if penyebut == 0:
+            st.error("Konsentrasi reaktan tidak boleh nol.")
+        else:
             kc = pembilang / penyebut
-            rumus_teks = (
-                f"Kc = ({' * '.join(rumus_atas) or '1'}) / ({' * '.join(rumus_bawah) or '1'})"
+            rumus_teks = f"Kc = ({' * '.join(rumus_atas) or '1'}) / ({' * '.join(rumus_bawah) or '1'})"
+            st.info(
+                "**Hasil Perhitungan Kc**\n\n"
+                + ("\n".join(f"- `{b}`" for b in rincian_m) or "- Semua zat berfasa `(s)` / `(l)`")
+                + f"\n\n- **Rumus:** `{rumus_teks}`\n- **Nilai Kc:** **{kc:.4f}**"
             )
-            hasil = (
-                "Konversi Mol ke Konsentrasi Molar (M = n / V):\n"
-                + ("\n".join(f"  • {baris}" for baris in rincian_m) or "  • Semua zat berfasa (s)/(l)")
-                + f"\n\nRumus Tetapan : {rumus_teks}"
-                + f"\nNilai Kc      : {kc:.4f}"
-            )
-            self.tampilkan_pesan("HASIL PERHITUNGAN Kc", hasil)
-        except (ValueError, ZeroDivisionError) as e:
-            messagebox.showerror("Error Input Kc", str(e))
 
-    def hitung_kp(self):
-        try:
-            if not self.entry_atm:
-                self.tampilkan_pesan(
-                    "INFO Kp",
-                    "Reaksi ini tidak memiliki zat berfasa gas (g), sehingga Kp tidak dihitung.",
-                )
-                return
-
+with col_k2:
+    if st.button("🌡️ Hitung Kp (dari Tekanan atm)", use_container_width=True):
+        if not data_atm:
+            st.warning("Reaksi ini tidak memiliki zat berfasa gas `(g)`, sehingga Kp tidak dihitung.")
+        else:
             pembilang, penyebut = 1.0, 1.0
-            rumus_atas, rumus_bawah = [], []
-            rincian_p = []
+            rumus_atas, rumus_bawah, rincian_p = [], [], []
 
-            for idx, p in enumerate(self.produk):
+            for idx, p in enumerate(produk):
                 if p["fasa"] == "g":
-                    atm = float(self.entry_atm[("P", idx)].get())
+                    atm = data_atm[("P", idx)]
                     pembilang *= atm ** p["koef"]
                     pangkat = f"^{p['koef']}" if p["koef"] > 1 else ""
                     rumus_atas.append(f"(P_{p['zat']}){pangkat}")
                     rincian_p.append(f"P_{p['zat']} = {atm} atm")
 
-            for idx, r in enumerate(self.reaktan):
+            for idx, r in enumerate(reaktan):
                 if r["fasa"] == "g":
-                    atm = float(self.entry_atm[("R", idx)].get())
+                    atm = data_atm[("R", idx)]
                     penyebut *= atm ** r["koef"]
                     pangkat = f"^{r['koef']}" if r["koef"] > 1 else ""
                     rumus_bawah.append(f"(P_{r['zat']}){pangkat}")
                     rincian_p.append(f"P_{r['zat']} = {atm} atm")
 
             if penyebut == 0:
-                raise ZeroDivisionError("Tekanan parsial reaktan tidak boleh nol.")
+                st.error("Tekanan parsial reaktan tidak boleh nol.")
+            else:
+                kp = pembilang / penyebut
+                rumus_teks = f"Kp = ({' * '.join(rumus_atas) or '1'}) / ({' * '.join(rumus_bawah) or '1'})"
+                st.info(
+                    "**Hasil Perhitungan Kp**\n\n"
+                    + "\n".join(f"- `{b}`" for b in rincian_p)
+                    + f"\n\n- **Rumus:** `{rumus_teks}`\n- **Nilai Kp:** **{kp:.4f}**"
+                )
 
-            kp = pembilang / penyebut
-            rumus_teks = (
-                f"Kp = ({' * '.join(rumus_atas) or '1'}) / ({' * '.join(rumus_bawah) or '1'})"
+st.divider()
+
+st.subheader("3. Simulasi Gangguan (Prinsip Le Chatelier)")
+
+daftar_gangguan = [
+    "Tambah mol / konsentrasi zat",
+    "Kurangi mol / konsentrasi zat",
+    "Naikkan tekanan (perkecil volume)",
+    "Turunkan tekanan (perbesar volume)",
+    "Naikkan suhu",
+    "Turunkan suhu",
+]
+
+semua_item_label = [
+    f"{r['zat']} ({r['fasa']}) - Reaktan" for r in reaktan
+] + [
+    f"{p['zat']} ({p['fasa']}) - Produk" for p in produk
+]
+
+col_l1, col_l2 = st.columns(2)
+with col_l1:
+    gangguan = st.selectbox("Pilih Gangguan", daftar_gangguan)
+with col_l2:
+    target_label = st.selectbox(
+        "Zat Target",
+        semua_item_label,
+        disabled=("zat" not in gangguan),
+    )
+
+if st.button("⚡ Simulasikan Pergeseran Kesetimbangan", use_container_width=True):
+    zat, fasa_target, sisi_target = "", "", ""
+    if target_label:
+        cocok = re.match(r"^(.+?)\s*\(([glsaq]+)\)\s*-\s*(Reaktan|Produk)$", target_label)
+        if cocok:
+            zat, fasa_target, sisi_target = cocok.groups()
+
+    nama_reaktan = [f"{r['zat']}({r['fasa']})" for r in reaktan]
+    nama_produk = [f"{p['zat']}({p['fasa']})" for p in produk]
+
+    mol_gas_kiri = sum(r["koef"] for r in reaktan if r["fasa"] == "g")
+    mol_gas_kanan = sum(p["koef"] for p in produk if p["fasa"] == "g")
+
+    arah = ""
+    status_k = "TETAP (Kc dan Kp hanya berubah jika suhu berubah)"
+    penjelasan = ""
+
+    if gangguan == "Tambah mol / konsentrasi zat":
+        if fasa_target in ["s", "l"]:
+            arah = "TIDAK BERGESER"
+            penjelasan = (
+                f"Zat **{zat}** berfasa `({fasa_target})`. Penambahan zat padat murni atau cairan murni "
+                "tidak mengubah konsentrasi sehingga tidak menggeser kesetimbangan."
             )
-            hasil = (
-                "Tekanan Parsial Gas:\n"
-                + "\n".join(f"  • {baris}" for baris in rincian_p)
-                + f"\n\nRumus Tetapan : {rumus_teks}"
-                + f"\nNilai Kp      : {kp:.4f}"
+        elif sisi_target == "Reaktan":
+            arah = "Bergeser ke KANAN (arah produk)"
+            penjelasan = (
+                f"Mol/konsentrasi reaktan **{zat}({fasa_target})** ditambah → sistem mengurangi "
+                f"kelebihan {zat} dengan membentuk lebih banyak produk ({', '.join(nama_produk)})."
             )
-            self.tampilkan_pesan("HASIL PERHITUNGAN Kp", hasil)
-        except (ValueError, ZeroDivisionError) as e:
-            messagebox.showerror("Error Input Kp", str(e))
-
-    def simulasi_le_chatelier(self):
-        try:
-            delta_h = float(self.var_dh.get())
-        except ValueError:
-            messagebox.showerror(
-                "Error Input", "Nilai ΔH harus berupa angka (contoh: -92 atau 45)."
+        else:
+            arah = "Bergeser ke KIRI (arah reaktan)"
+            penjelasan = (
+                f"Mol/konsentrasi produk **{zat}({fasa_target})** ditambah → sistem mengurangi "
+                f"kelebihan {zat} dengan menguraikannya kembali menjadi reaktan ({', '.join(nama_reaktan)})."
             )
-            return
 
-        gangguan = self.var_gangguan.get()
-        target_label = self.var_zat_target.get()
+    elif gangguan == "Kurangi mol / konsentrasi zat":
+        if fasa_target in ["s", "l"]:
+            arah = "TIDAK BERGESER"
+            penjelasan = (
+                f"Zat **{zat}** berfasa `({fasa_target})`. Pengurangan zat padat/cair murni tidak "
+                "menggeser kesetimbangan (selama zatnya masih tersisa)."
+            )
+        elif sisi_target == "Reaktan":
+            arah = "Bergeser ke KIRI (arah reaktan)"
+            penjelasan = (
+                f"Mol/konsentrasi reaktan **{zat}({fasa_target})** dikurangi → sistem mengompensasi "
+                "kekurangan dengan menggeser reaksi ke arah reaktan."
+            )
+        else:
+            arah = "Bergeser ke KANAN (arah produk)"
+            penjelasan = (
+                f"Mol/konsentrasi produk **{zat}({fasa_target})** dikurangi → sistem mengompensasi "
+                "kekurangan dengan memproduksi lebih banyak produk."
+            )
 
-        zat, fasa_target, sisi_target = "", "", ""
-        if target_label:
-            cocok = re.match(r"^(.+?)\s*\(([glsaq]+)\)\s*-\s*(Reaktan|Produk)$", target_label)
-            if cocok:
-                zat, fasa_target, sisi_target = cocok.groups()
+    elif gangguan == "Naikkan tekanan (perkecil volume)":
+        if mol_gas_kiri > mol_gas_kanan:
+            arah = "Bergeser ke KANAN (arah produk)"
+            penjelasan = (
+                f"Koefisien gas reaktan ({mol_gas_kiri} mol) > produk ({mol_gas_kanan} mol). "
+                "Tekanan naik menggeser kesetimbangan ke sisi dengan jumlah mol gas lebih kecil."
+            )
+        elif mol_gas_kanan > mol_gas_kiri:
+            arah = "Bergeser ke KIRI (arah reaktan)"
+            penjelasan = (
+                f"Koefisien gas produk ({mol_gas_kanan} mol) > reaktan ({mol_gas_kiri} mol). "
+                "Tekanan naik menggeser kesetimbangan ke sisi dengan jumlah mol gas lebih kecil."
+            )
+        else:
+            arah = "TIDAK BERGESER"
+            penjelasan = (
+                f"Jumlah koefisien gas reaktan dan produk sama ({mol_gas_kiri} mol), "
+                "sehingga perubahan tekanan/volume tidak menggeser kesetimbangan."
+            )
 
-        nama_reaktan = [f"{r['zat']}({r['fasa']})" for r in self.reaktan]
-        nama_produk = [f"{p['zat']}({p['fasa']})" for p in self.produk]
+    elif gangguan == "Turunkan tekanan (perbesar volume)":
+        if mol_gas_kiri < mol_gas_kanan:
+            arah = "Bergeser ke KANAN (arah produk)"
+            penjelasan = (
+                f"Koefisien gas produk ({mol_gas_kanan} mol) > reaktan ({mol_gas_kiri} mol). "
+                "Tekanan turun menggeser kesetimbangan ke sisi dengan jumlah mol gas lebih besar."
+            )
+        elif mol_gas_kanan < mol_gas_kiri:
+            arah = "Bergeser ke KIRI (arah reaktan)"
+            penjelasan = (
+                f"Koefisien gas reaktan ({mol_gas_kiri} mol) > produk ({mol_gas_kanan} mol). "
+                "Tekanan turun menggeser kesetimbangan ke sisi dengan jumlah mol gas lebih besar."
+            )
+        else:
+            arah = "TIDAK BERGESER"
+            penjelasan = (
+                f"Jumlah koefisien gas reaktan dan produk sama ({mol_gas_kiri} mol), "
+                "sehingga perubahan tekanan/volume tidak menggeser kesetimbangan."
+            )
 
-        mol_gas_kiri = sum(r["koef"] for r in self.reaktan if r["fasa"] == "g")
-        mol_gas_kanan = sum(p["koef"] for p in self.produk if p["fasa"] == "g")
+    elif gangguan == "Naikkan suhu":
+        if delta_h < 0:
+            arah = "Bergeser ke KIRI (arah endoterm)"
+            status_k = "TURUN (reaksi eksoterm bergeser ke kiri saat suhu naik)"
+            penjelasan = (
+                f"Reaksi maju eksoterm (ΔH = {delta_h} kJ). Kenaikan suhu diserap sistem "
+                "dengan bergeser ke arah reaksi endoterm (kiri)."
+            )
+        elif delta_h > 0:
+            arah = "Bergeser ke KANAN (arah endoterm)"
+            status_k = "NAIK (reaksi endoterm bergeser ke kanan saat suhu naik)"
+            penjelasan = (
+                f"Reaksi maju endoterm (ΔH = +{delta_h} kJ). Kenaikan suhu diserap sistem "
+                "dengan bergeser ke arah reaksi endoterm (kanan)."
+            )
+        else:
+            arah = "TIDAK BERGESER"
+            penjelasan = "Nilai ΔH = 0 kJ, perubahan suhu tidak menggeser kesetimbangan."
 
-        arah = ""
-        status_k = "TETAP (Kc dan Kp hanya berubah jika suhu berubah)"
-        penjelasan = ""
+    elif gangguan == "Turunkan suhu":
+        if delta_h < 0:
+            arah = "Bergeser ke KANAN (arah eksoterm)"
+            status_k = "NAIK (reaksi eksoterm bergeser ke kanan saat suhu turun)"
+            penjelasan = (
+                f"Reaksi maju eksoterm (ΔH = {delta_h} kJ). Penurunan suhu direspons sistem "
+                "dengan melepas kalor ke arah eksoterm (kanan)."
+            )
+        elif delta_h > 0:
+            arah = "Bergeser ke KIRI (arah eksoterm)"
+            status_k = "TURUN (reaksi endoterm bergeser ke kiri saat suhu turun)"
+            penjelasan = (
+                f"Reaksi maju endoterm (ΔH = +{delta_h} kJ). Penurunan suhu direspons sistem "
+                "dengan melepas kalor ke arah eksoterm (kiri)."
+            )
+        else:
+            arah = "TIDAK BERGESER"
+            penjelasan = "Nilai ΔH = 0 kJ, perubahan suhu tidak menggeser kesetimbangan."
 
-        if gangguan == "Tambah mol / konsentrasi zat":
-            if fasa_target in ["s", "l"]:
-                arah = "TIDAK BERGESER"
-                penjelasan = (
-                    f"Zat {zat} berfasa ({fasa_target}). Penambahan zat padat murni atau cairan murni "
-                    "tidak mengubah konsentrasi sehingga tidak menggeser kesetimbangan."
-                )
-            elif sisi_target == "Reaktan":
-                arah = "Bergeser ke KANAN (arah produk)"
-                penjelasan = (
-                    f"Mol/konsentrasi reaktan {zat}({fasa_target}) ditambah -> sistem mengurangi "
-                    f"kelebihan {zat} dengan membentuk lebih banyak produk ({', '.join(nama_produk)})."
-                )
-            else:
-                arah = "Bergeser ke KIRI (arah reaktan)"
-                penjelasan = (
-                    f"Mol/konsentrasi produk {zat}({fasa_target}) ditambah -> sistem mengurangi "
-                    f"kelebihan {zat} dengan menguraikannya kembali menjadi reaktan ({', '.join(nama_reaktan)})."
-                )
-
-        elif gangguan == "Kurangi mol / konsentrasi zat":
-            if fasa_target in ["s", "l"]:
-                arah = "TIDAK BERGESER"
-                penjelasan = (
-                    f"Zat {zat} berfasa ({fasa_target}). Pengurangan zat padat/cair murni tidak "
-                    "menggeser kesetimbangan (selama zatnya masih tersisa)."
-                )
-            elif sisi_target == "Reaktan":
-                arah = "Bergeser ke KIRI (arah reaktan)"
-                penjelasan = (
-                    f"Mol/konsentrasi reaktan {zat}({fasa_target}) dikurangi -> sistem mengompensasi "
-                    "kekurangan dengan menggeser reaksi ke arah reaktan."
-                )
-            else:
-                arah = "Bergeser ke KANAN (arah produk)"
-                penjelasan = (
-                    f"Mol/konsentrasi produk {zat}({fasa_target}) dikurangi -> sistem mengompensasi "
-                    "kekurangan dengan memproduksi lebih banyak produk."
-                )
-
-        elif gangguan == "Naikkan tekanan (perkecil volume)":
-            if mol_gas_kiri > mol_gas_kanan:
-                arah = "Bergeser ke KANAN (arah produk)"
-                penjelasan = (
-                    f"Koefisien gas reaktan ({mol_gas_kiri} mol) > produk ({mol_gas_kanan} mol). "
-                    "Tekanan naik menggeser kesetimbangan ke sisi dengan jumlah mol gas lebih kecil."
-                )
-            elif mol_gas_kanan > mol_gas_kiri:
-                arah = "Bergeser ke KIRI (arah reaktan)"
-                penjelasan = (
-                    f"Koefisien gas produk ({mol_gas_kanan} mol) > reaktan ({mol_gas_kiri} mol). "
-                    "Tekanan naik menggeser kesetimbangan ke sisi dengan jumlah mol gas lebih kecil."
-                )
-            else:
-                arah = "TIDAK BERGESER"
-                penjelasan = (
-                    f"Jumlah koefisien gas reaktan dan produk sama ({mol_gas_kiri} mol), "
-                    "sehingga perubahan tekanan/volume tidak menggeser kesetimbangan."
-                )
-
-        elif gangguan == "Turunkan tekanan (perbesar volume)":
-            if mol_gas_kiri < mol_gas_kanan:
-                arah = "Bergeser ke KANAN (arah produk)"
-                penjelasan = (
-                    f"Koefisien gas produk ({mol_gas_kanan} mol) > reaktan ({mol_gas_kiri} mol). "
-                    "Tekanan turun menggeser kesetimbangan ke sisi dengan jumlah mol gas lebih besar."
-                )
-            elif mol_gas_kanan < mol_gas_kiri:
-                arah = "Bergeser ke KIRI (arah reaktan)"
-                penjelasan = (
-                    f"Koefisien gas reaktan ({mol_gas_kiri} mol) > produk ({mol_gas_kanan} mol). "
-                    "Tekanan turun menggeser kesetimbangan ke sisi dengan jumlah mol gas lebih besar."
-                )
-            else:
-                arah = "TIDAK BERGESER"
-                penjelasan = (
-                    f"Jumlah koefisien gas reaktan dan produk sama ({mol_gas_kiri} mol), "
-                    "sehingga perubahan tekanan/volume tidak menggeser kesetimbangan."
-                )
-
-        elif gangguan == "Naikkan suhu":
-            if delta_h < 0:
-                arah = "Bergeser ke KIRI (arah endoterm)"
-                status_k = "TURUN (reaksi eksoterm bergeser ke kiri saat suhu naik)"
-                penjelasan = (
-                    f"Reaksi maju eksoterm (ΔH = {delta_h} kJ). Kenaikan suhu diserap sistem "
-                    "dengan bergeser ke arah reaksi endoterm (kiri)."
-                )
-            elif delta_h > 0:
-                arah = "Bergeser ke KANAN (arah endoterm)"
-                status_k = "NAIK (reaksi endoterm bergeser ke kanan saat suhu naik)"
-                penjelasan = (
-                    f"Reaksi maju endoterm (ΔH = +{delta_h} kJ). Kenaikan suhu diserap sistem "
-                    "dengan bergeser ke arah reaksi endoterm (kanan)."
-                )
-            else:
-                arah = "TIDAK BERGESER"
-                penjelasan = "Nilai ΔH = 0 kJ, perubahan suhu tidak menggeser kesetimbangan."
-
-        elif gangguan == "Turunkan suhu":
-            if delta_h < 0:
-                arah = "Bergeser ke KANAN (arah eksoterm)"
-                status_k = "NAIK (reaksi eksoterm bergeser ke kanan saat suhu turun)"
-                penjelasan = (
-                    f"Reaksi maju eksoterm (ΔH = {delta_h} kJ). Penurunan suhu direspons sistem "
-                    "dengan melepas kalor ke arah eksoterm (kanan)."
-                )
-            elif delta_h > 0:
-                arah = "Bergeser ke KIRI (arah eksoterm)"
-                status_k = "TURUN (reaksi endoterm bergeser ke kiri saat suhu turun)"
-                penjelasan = (
-                    f"Reaksi maju endoterm (ΔH = +{delta_h} kJ). Penurunan suhu direspons sistem "
-                    "dengan melepas kalor ke arah eksoterm (kiri)."
-                )
-            else:
-                arah = "TIDAK BERGESER"
-                penjelasan = "Nilai ΔH = 0 kJ, perubahan suhu tidak menggeser kesetimbangan."
-
-        hasil = (
-            f"Gangguan        : {gangguan}"
-            + (f" [{target_label}]" if "zat" in gangguan else "")
-            + f"\nArah Pergeseran : {arah}"
-            + f"\nNilai Kc / Kp   : {status_k}"
-            + f"\n\nPenjelasan:\n{penjelasan}"
-        )
-        self.tampilkan_pesan("HASIL SIMULASI LE CHATELIER", hasil)
-
-
-if __name__ == "__main__":
-    root = tk.Tk()
-    app = SimulatorKesetimbanganApp(root)
-    root.mainloop()
+    st.success(
+        f"**Arah Pergeseran:** {arah}\n\n"
+        f"**Nilai Kc / Kp:** {status_k}\n\n"
+        f"**Penjelasan:** {penjelasan}"
+    )
